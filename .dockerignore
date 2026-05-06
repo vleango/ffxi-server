@@ -262,3 +262,25 @@ __pycache__
 sanity_checks_summary.md
 changed-files.txt
 clang_tidy_summary.md
+
+# --- Local wrapper additions (host runtime) --------------------------------
+# Host runtime data, never needed in the build context
+data/
+logs/
+backups/
+build.log
+
+# Large LSB upstream content not used at runtime (saves ~850MB of build context).
+# Only navmeshes/ is consumed by the runtime image.
+losmeshes/
+ximeshes/
+documentation/
+
+# Local debug tooling
+probe*.sh
+
+# NAS thumbnail/metadata sidecars
+@eaDir/
+
+# Backup files from sed-in-place edits
+*.bak

@@ -1,0 +1,86 @@
+# LandSandBoat FFXI server — LAN-only setup
+#
+# Both services use host networking so the LSB processes bind to (and advertise)
+# the host's actual LAN IP. That avoids the FFXI-3001 "client cannot route
+# to map server" gotcha you get with bridged networking.
+#
+# MariaDB is bound to 127.0.0.1 only and runs on a non-default port so it
+# doesn't collide with any MariaDB already installed on the host.
+#
+# Server-side LSB settings overrides come in via XI_* env vars below — LSB's
+# settings/cpp loader reads any env var named XI_<SECTION>_<KEY> and uses it
+# as a runtime override of settings/default/<section>.lua. See settings.cpp.
+
+services:
+  mariadb:
+    image: mariadb:10.11
+    container_name: ffxi-mariadb
+    restart: unless-stopped
+    network_mode: host
+    command:
+      - --bind-address=127.0.0.1
+      - --port=${DB_PORT:-13306}
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_general_ci
+      # Performance tuning for HDD-backed storage.
+      # LSB fires 30+ small writes per zone-in; default fsync-per-commit on a
+      # spinning disk pushes the map server's main tick over its 2s watchdog.
+      - --innodb-flush-log-at-trx-commit=2     # fsync once/sec instead of per-commit
+      - --innodb-flush-method=O_DIRECT         # skip OS page cache (no double-buffer)
+      - --innodb-buffer-pool-size=512M         # cache hot data in RAM
+    environment:
+      MARIADB_DATABASE: ${DB_NAME:-xidb}
+      MARIADB_USER: ${DB_USER:-xi}
+      MARIADB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?DB_ROOT_PASSWORD must be set in .env}
+    volumes:
+      - ./data/mariadb:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  lsb:
+    build:
+      context: .
+      args:
+        PUID: ${PUID:-1000}
+        PGID: ${PGID:-1000}
+    image: ffxi-lsb:local
+    container_name: ffxi-lsb
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    environment:
+      # Used by start-lsb.sh to wait for the database
+      DB_HOST: 127.0.0.1
+      DB_PORT: ${DB_PORT:-13306}
+
+      # Database connection (consumed by LSB's settings.cpp env-var override)
+      XI_NETWORK_SQL_HOST: 127.0.0.1
+      XI_NETWORK_SQL_PORT: ${DB_PORT:-13306}
+      XI_NETWORK_SQL_LOGIN: ${DB_USER:?DB_USER must be set in .env}
+      XI_NETWORK_SQL_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
+      XI_NETWORK_SQL_DATABASE: ${DB_NAME:-xidb}
+
+      # Bind LSB login services to the host's LAN IP so clients on the
+      # network can reach them (default 0.0.0.0 advertises the wrong IP for
+      # FFXI's protocol).
+      XI_NETWORK_LOGIN_DATA_IP: ${LSB_LAN_IP:?LSB_LAN_IP must be set in .env}
+      XI_NETWORK_LOGIN_VIEW_IP: ${LSB_LAN_IP}
+      XI_NETWORK_LOGIN_AUTH_IP: ${LSB_LAN_IP}
+
+      # Server identity / gameplay tweaks
+      XI_MAIN_SERVER_NAME: ${LSB_SERVER_NAME:-Nameless}
+      XI_MAIN_EXP_RATE: ${LSB_EXP_RATE:-1.000}
+
+      # Client version the server reports as supported
+      XI_LOGIN_CLIENT_VER: ${LSB_CLIENT_VER}
+    volumes:
+      # Server logs
+      - ./logs:/srv/lsb/log
+      # Persist the dbtool migration state across container rebuilds
+      - ./data/lsb-state:/srv/lsb/state
